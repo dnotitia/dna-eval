@@ -28,14 +28,14 @@ $ uv sync                    # vLLM으로 직접 서빙하려면 uv sync --extra
 $ source .venv/bin/activate
 ```
 
-2) 모델 서빙 (이미 띄운 서버가 있으면 건너뜁니다)
+2) 모델 서빙 (선택, 이미 띄워둔 서버가 있다면 스킵)
 
 평가 대상 모델과 judge 모델을 서로 다른 GPU와 포트에, 각각 다른 터미널에서 띄웁니다.
 ```bash
 $ CUDA_VISIBLE_DEVICES=0 vllm serve <model> --port 8000 --served-model-name <model> --reasoning-parser qwen3
 $ CUDA_VISIBLE_DEVICES=1 vllm serve <judge-model> --port 8001 --served-model-name <judge-model>
 ```
-- `--served-model-name`의 이름이 `run.sh`에 넘기는 `vllm/<model>`, `openai-api/judge/<judge-model>`의 이름과 같아야 합니다.
+- `--served-model-name`의 이름(각각 <model>, <judge-model>)이 `run.sh`에 넘기는 `vllm/<model>`, `openai-api/judge/<judge-model>`의 이름과 같아야 합니다.
 - 평가 대상 모델이 thinking 모델이면 모델에 맞는 `--reasoning-parser`를 지정합니다(Qwen 계열은 `qwen3`). 지정하지 않으면 추론이 최종 답변과 분리되지 않아 함께 채점될 수 있습니다.
 - 샘플링은 서빙 모델의 `generation_config`를 따릅니다. 체크포인트에 `generation_config.json`이 없으면 vLLM 기본값(temperature 1.0, top_p 1.0)이 쓰이므로 `--override-generation-config`로 지정합니다.
 
@@ -44,15 +44,14 @@ $ CUDA_VISIBLE_DEVICES=1 vllm serve <judge-model> --port 8001 --served-model-nam
 # 평가 대상 모델: vllm/<model>은 VLLM_BASE_URL을 읽습니다
 $ export VLLM_BASE_URL=http://localhost:8000/v1
 
-# judge 모델: openai-api/judge/<judge-model>은 JUDGE_* 변수를 읽습니다. 인증이 없는 서버라도 API 키 값은 있어야 합니다
+# judge 모델: openai-api/judge/<judge-model>은 JUDGE_* 환경 변수를 읽습니다
 $ export JUDGE_BASE_URL=http://localhost:8001/v1
 $ export JUDGE_API_KEY=EMPTY
 
-# kmmlu_pro, kmmlu_redux: Hub 데이터셋 페이지에서 접근 승인을 받은 계정의 토큰
+# kmmlu_pro, kmmlu_redux 등 HuggingFace Hub에서 별도 권한 부여가 필요한 데이터의 경우 아래 환경변수에 HF Token을 지정해줘야 합니다
 $ export HF_TOKEN=...
 ```
 - `VLLM_BASE_URL`을 지정하지 않으면 Inspect가 `vllm/<model>`을 로컬에서 직접 띄웁니다. 이때는 `uv sync --extra vllm`과 GPU가 필요하고, 서버 인자는 `-M reasoning_parser=qwen3 -M tensor_parallel_size=2`처럼 넘깁니다. judge는 이 방식으로 띄울 수 없습니다.
-- `kmmlu_pro`, `kmmlu_redux`에 접근 권한이 없으면, 두 태스크가 들어 있는 묶음(`benchmarks`, `text_only`, `all`)은 실행 전체가 시작 단계에서 실패합니다. 권한이 없으면 나머지 태스크를 이름으로 지정해 실행합니다.
 
 4) 실행
 ```bash
@@ -174,9 +173,9 @@ DNA 모델 평가에 사용한 공개 한국어 벤치마크입니다. 각 벤�
 
 | 변수 | 용도 |
 | --- | --- |
-| `VLLM_BASE_URL`, `VLLM_API_KEY` | 평가 대상 모델 서버 (`--model vllm/...`). `VLLM_BASE_URL`을 지정하지 않으면 Inspect가 로컬에서 vLLM 서버를 띄웁니다(`--extra vllm`과 GPU 필요). `VLLM_API_KEY`는 서버에 `--api-key`를 준 경우에만 필요합니다 |
+| `VLLM_BASE_URL`, `VLLM_API_KEY` | 평가 대상 모델 서버 (`--model vllm/...`). `VLLM_BASE_URL`을 지정하지 않으면 Inspect가 로컬에서 vLLM 서버를 띄웁니다(`--extra vllm`과 GPU 필요). |
 | `JUDGE_BASE_URL`, `JUDGE_API_KEY` | judge 서버 (`--model-role grader=openai-api/judge/...`). `openai-api/judge/...`의 서비스 이름(`judge`)이 변수 이름을 정합니다. 인증이 없는 서버라도 `JUDGE_API_KEY`는 값이 있어야 합니다 |
-| `REF_BASE_URL`, `REF_API_KEY` | style 참조 답변을 생성해야 하는 경우 참조 모델 서버 (`--model-role reference=openai-api/ref/...`). 공식 참조 답변을 쓸 때는 필요 없습니다 |
+| `REF_BASE_URL`, `REF_API_KEY` | style 참조 답변을 새로 생성해야 하는 경우 참조 모델 서버 (`--model-role reference=openai-api/ref/...`). |
 | `DNA_EVAL_CACHE_DIR` | 생성한 style 참조 답변을 저장하는 위치 (기본값 `~/.cache/dna_eval`) |
 
 
@@ -184,7 +183,7 @@ DNA 모델 평가에 사용한 공개 한국어 벤치마크입니다. 각 벤�
 ## 개발 및 테스트
 
 ```bash
-$ uv sync                               # vLLM도 쓴다면 uv sync --extra vllm (빼면 설치된 vllm이 제거됩니다)
+$ uv sync                               # vLLM도 쓴다면 uv sync --extra vllm
 $ source .venv/bin/activate
 $ python -m pytest                      # 전체 테스트
 $ python -m pytest -m "not network"     # Hub 다운로드 없이
