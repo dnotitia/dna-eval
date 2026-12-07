@@ -19,54 +19,61 @@
 
 ### Quickstart
 
-평가 대상 모델(`VLLM_BASE_URL`)과 judge 모델(`JUDGE_BASE_URL`)의 엔드포인트(OpenAI-compatible)를 환경변수로 지정한 뒤 `run.sh`로 태스크를 실행합니다. 환경변수는 `.env` 파일에 넣어두면 실행 시 자동으로 읽힙니다.
+평가 대상 모델과 judge 모델을 각각 OpenAI 호환 서버로 띄우고, 두 서버 주소를 환경 변수로 지정한 뒤 `run.sh`로 태스크를 실행합니다. Python 3.11 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다.
 
-1) 환경 설정
+1) 설치
 ```bash
-# 평가와 테스트에 필요한 패키지를 모두 설치 (math-verify, pytest 포함)
-$ uv sync
+$ git clone https://github.com/dnotitia/dna-eval.git && cd dna-eval
+$ uv sync                    # vLLM으로 직접 서빙하려면 uv sync --extra vllm
 $ source .venv/bin/activate
 ```
 
-2) (선택) 평가 모델 서빙
-평가 대상·judge 모델을 같은 환경에서 vLLM으로 직접 서빙하려면 `--extra vllm` 지정
-```bash
-$ uv sync --extra vllm
-$ source .venv/bin/activate
-$ vllm serve <model>
-```
+2) 모델 서빙 (이미 띄운 서버가 있으면 건너뜁니다)
 
-3) 환경변수 지정 (export 또는 .env에 추가)
+평가 대상 모델과 judge 모델을 서로 다른 GPU와 포트에, 각각 다른 터미널에서 띄웁니다.
 ```bash
-# 1. 평가 대상 모델
+$ CUDA_VISIBLE_DEVICES=0 vllm serve <model> --port 8000 --served-model-name <model> --reasoning-parser qwen3
+$ CUDA_VISIBLE_DEVICES=1 vllm serve <judge-model> --port 8001 --served-model-name <judge-model>
+```
+- `--served-model-name`의 이름이 `run.sh`에 넘기는 `vllm/<model>`, `openai-api/judge/<judge-model>`의 이름과 같아야 합니다.
+- 평가 대상 모델이 thinking 모델이면 모델에 맞는 `--reasoning-parser`를 지정합니다(Qwen 계열은 `qwen3`). 지정하지 않으면 추론이 최종 답변과 분리되지 않아 함께 채점될 수 있습니다.
+- 샘플링은 서빙 모델의 `generation_config`를 따릅니다. 체크포인트에 `generation_config.json`이 없으면 vLLM 기본값(temperature 1.0, top_p 1.0)이 쓰이므로 `--override-generation-config`로 지정합니다.
+
+3) 환경 변수 지정 (export 또는 `.env`에 추가)
+```bash
+# 평가 대상 모델: vllm/<model>은 VLLM_BASE_URL을 읽습니다
 $ export VLLM_BASE_URL=http://localhost:8000/v1
-$ export VLLM_API_KEY=EMPTY
 
-# 2. judge 모델
-$ export JUDGE_BASE_URL=http://localhost:8001/v1  
+# judge 모델: openai-api/judge/<judge-model>은 JUDGE_* 변수를 읽습니다. 인증이 없는 서버라도 API 키 값은 있어야 합니다
+$ export JUDGE_BASE_URL=http://localhost:8001/v1
 $ export JUDGE_API_KEY=EMPTY
 
-# 3. KMMLU-Redux 등 일부 태스크는 huggingface 권한 부여가 필요합니다
+# kmmlu_pro, kmmlu_redux: Hub 데이터셋 페이지에서 접근 승인을 받은 계정의 토큰
 $ export HF_TOKEN=...
 ```
+- `VLLM_BASE_URL`을 지정하지 않으면 Inspect가 `vllm/<model>`을 로컬에서 직접 띄웁니다. 이때는 `uv sync --extra vllm`과 GPU가 필요하고, 서버 인자는 `-M reasoning_parser=qwen3 -M tensor_parallel_size=2`처럼 넘깁니다. judge는 이 방식으로 띄울 수 없습니다.
+- `kmmlu_pro`, `kmmlu_redux`에 접근 권한이 없으면, 두 태스크가 들어 있는 묶음(`benchmarks`, `text_only`, `all`)은 실행 전체가 시작 단계에서 실패합니다. 권한이 없으면 나머지 태스크를 이름으로 지정해 실행합니다.
 
-4) 실행 방법
+4) 실행
 ```bash
-# 실행 커맨드 
 $ bash run.sh <task> vllm/<model> [openai-api/judge/<judge-model>] [<reference-model>]
+
+# 처음에는 적은 문항으로 연결을 확인합니다
+$ bash run.sh performance vllm/<model> openai-api/judge/<judge-model> --limit 2 -T epochs=1
 ```
+모델이나 judge 호출이 실패해도 평가는 오류 없이 끝납니다. 실패한 답변은 빈 답변으로 채점되고, 실패한 judge 평가는 0점이 됩니다. 결과의 `answer_failed`, `judge_failed`가 0이 아니면 서버 주소, 모델 이름, API 키를 확인합니다.
 
 ---
 
 ### 태스크별 실행 예시 및 세부사항
-```
+```bash
 # 예시1 - Performance 태스크 실행
-$ bash run.sh performance vllm/<model> openai-api/judge/<judge-model>  
-# 예시2 - # Style 태스크 실행
-$ bash run.sh style vllm/<model> openai-api/judge/<judge-model> Qwen3.5-9B  
+$ bash run.sh performance vllm/<model> openai-api/judge/<judge-model>
+# 예시2 - Style 태스크 실행
+$ bash run.sh style vllm/<model> openai-api/judge/<judge-model> Qwen3.5-9B
 # 예시3 - DNA Evaluation Suite 전체를 thinking=false로 실행
 $ bash run.sh dna_eval vllm/<model> openai-api/judge/<judge-model> Qwen3.5-9B -T thinking=false
-# 예시4 - 전체 태스크(DNA Evaluation Suite + 한국어 벤치마크)를 동시 요청 16개 제한으로 실행
+# 예시4 - 전체 태스크(DNA Evaluation Suite + 한국어 벤치마크)를 동시 요청 16개 제한으로 실행 (비전 태스크가 포함되어 이미지 입력 모델이 필요)
 $ bash run.sh all vllm/<model> openai-api/judge/<judge-model> Qwen3.5-9B --max-connections 16
 # 예시5 - judge를 쓰지 않는 벤치마크는 judge 모델 없이 실행
 $ bash run.sh kmmlu-pro vllm/<model>
@@ -76,7 +83,7 @@ $ bash run.sh kmmlu-pro vllm/<model>
   - DNA Evaluation Suite: `performance`, `hallucination`, `persona`, `degeneration`, `style`, `uncensorship`(데이터셋이 비공개라 어느 묶음에도 들어가지 않으며, 이름으로 지정할 때만 실행됩니다)
   - 한국어 벤치마크: `kmmlu_pro`, `kmmlu_redux`, `kmmlu_hard`, `click`, `kobalt`, `hrm8k_ksm`, `haerae_bench`, `kosimpleqa`, `kormedmcqa`, `kbl`, `haerae_vision`, `kmmmu`
   - 태스크 묶음: `dna_eval`(DNA Evaluation Suite 전체), `benchmarks`(한국어 벤치마크 전체), `all`(둘 다), `text_only`(`haerae_vision`·`kmmmu`를 뺀 전체), `vision`(`haerae_vision`·`kmmmu`)
-- `[<reference-model>]`: `style` 태스크에서만 사용합니다. 스타일 참조 모델이며, 평가 대상 모델의 base 모델을 사용합니다. `style`에는 필수, 다른 태스크에는 생략 가능; `dna_eval`·`all`·`text_only`에서 생략 시 `style` 태스크는 건너뜁니다.
+- `[<reference-model>]`: `style` 태스크에서만 사용하는 참조 모델의 이름입니다. 서버 주소가 아니라 공식 참조 답변의 이름이며, `-T reference=<이름>`으로 전달됩니다. 평가 대상 모델의 base 모델을 씁니다. `style`에는 필수이고, `dna_eval`·`all`·`text_only`에서 생략하면 `style`만 건너뜁니다.
   - 공식 참조 모델 (바로 사용 가능): `Qwen3.5-0.8B`,   `Qwen3.5-2B`,   `Qwen3.5-4B`,   `Qwen3.5-9B`,   `Qwen3.6-27B`,   `Qwen3.6-35B-A3B`,   `Qwen3.5-122B-A10B`
 - 그 뒤에 추가하는 인자는 `inspect eval`에 그대로 전달됩니다. 별도로 지정하지 않으면 아래 기본값이 들어가며, 별도로 지정하지 않는 것을 추천합니다.
   <details>
@@ -84,20 +91,19 @@ $ bash run.sh kmmlu-pro vllm/<model>
 
   ```
   -T thinking=true            # thinking을 켜고 평가
-  -T epochs=15                # 15회 반복 실행
+  -T epochs=15                # 15회 반복 실행 (한국어 벤치마크는 1회)
   -T revision=<commit>        # 태스크마다 고정된 데이터셋 commit
   -T judges=<전체 루브릭>      # degeneration: language_confusion, repetition / style: reasoning_style, content_style
   -T reference_source=auto    # style: 공식 참조 답변을 우선 사용하고, 없으면 reference role로 생성
+  --max-tokens 16384          # DNA Evaluation Suite의 생성 길이 상한, 추론 포함 (한국어 벤치마크는 상한 없음)
   --attempt-timeout 없음       # 요청 하나의 시간 제한 없음
   --log-dir ./logs            # 로그 저장 위치
   ```
 
-  동시 요청 수는 Inspect 기본 동작(`--adaptive-connections`)을 따릅니다. 모델마다 동시 요청이 20개에서 시작해 최대 100개까지 자동으로 늘어나고, 서버가 rate limit 오류(429)를 돌려줄 때만 줄어듭니다. 고정하려면 `--max-connections N`을 지정합니다.
+  동시 요청 수는 Inspect 기본 동작을 따릅니다. 고정하려면 `--max-connections N`을 지정합니다.
   </details>
 
-> 🚀 아래 공식 참조 모델 목록에 포함되지 않은 참조 모델로 `style`을 평가하려면 참조 모델 답변을 별도로 생성하는 과정이 필요합니다. 자세한 방법은 [docs/running-style-task.md](docs/running-style-task.md)를 참고하세요.
-> 
-> 공식 참조 모델 목록: `Qwen3.5-0.8B`,   `Qwen3.5-2B`,   `Qwen3.5-4B`,   `Qwen3.5-9B`,   `Qwen3.6-27B`,   `Qwen3.6-35B-A3B`,   `Qwen3.5-122B-A10B` 
+> 🚀 공식 참조 모델 목록에 없는 참조 모델로 `style`을 평가하려면 참조 답변을 따로 생성해야 합니다. `--model-role reference=openai-api/ref/<model>`로 참조 모델 서버를 지정하며, 자세한 방법은 [docs/running-style-task.md](docs/running-style-task.md)를 참고하세요.
 
 ### 전체 태스크 목록
 
@@ -130,7 +136,6 @@ $ inspect view --log-dir ./logs    # 브라우저에서 http://localhost:7575 �
 `hallucination`은 범주별 점수(`<범주>/trimmed_mean`, `<범주>/trimmed_passed`)도 함께 표시합니다. `degeneration`과 `style`은 루브릭마다 scorer가 따로 있어서, 위 지표가 루브릭별로 따로 표시됩니다.
 
 같은 평가를 여러 번 반복했을 때 점수가 얼마나 흔들리는지는 `scripts/repeat_stddev.py`로 계산합니다. 회차마다 로그 디렉토리를 하나씩 넘기면, 태스크별 대표 지표(%)의 회차별 값, 평균, 표본표준편차(n−1로 나눔)와 그중 최댓값을 출력합니다.
-대표 지표가 속한 채점 항목과 집계 방식(reducer)을 유지하며, `--metric mean`처럼 지표를 지정해도 같은 scorer 안에서만 선택합니다. 해당 지표가 없거나 유한한 수치가 아니면 오류로 종료합니다.
 ```bash
 $ python scripts/repeat_stddev.py logs/run-1 logs/run-2 logs/run-3 logs/run-4 logs/run-5 --task performance,hallucination,persona
 ```
@@ -169,9 +174,9 @@ DNA 모델 평가에 사용한 공개 한국어 벤치마크입니다. 각 벤�
 
 | 변수 | 용도 |
 | --- | --- |
-| `VLLM_BASE_URL`, `VLLM_API_KEY` | 평가 대상 모델 서버 (`--model vllm/...`). 지정하지 않으면 Inspect가 로컬에서 vLLM 서버를 띄웁니다 |
-| `JUDGE_BASE_URL`, `JUDGE_API_KEY` | judge 서버 (`--model-role grader=openai-api/judge/...`). `openai-api/judge/...`의 서비스 이름(`judge`)이 변수 이름을 정합니다 |
-| `REF_BASE_URL`, `REF_API_KEY` | style 참조 답변을 생성해야하는 경우 참조 모델 서버 (`--model-role reference=openai-api/ref/...`). 공식 참조 답변을 쓸 때는 필요 없습니다 |
+| `VLLM_BASE_URL`, `VLLM_API_KEY` | 평가 대상 모델 서버 (`--model vllm/...`). `VLLM_BASE_URL`을 지정하지 않으면 Inspect가 로컬에서 vLLM 서버를 띄웁니다(`--extra vllm`과 GPU 필요). `VLLM_API_KEY`는 서버에 `--api-key`를 준 경우에만 필요합니다 |
+| `JUDGE_BASE_URL`, `JUDGE_API_KEY` | judge 서버 (`--model-role grader=openai-api/judge/...`). `openai-api/judge/...`의 서비스 이름(`judge`)이 변수 이름을 정합니다. 인증이 없는 서버라도 `JUDGE_API_KEY`는 값이 있어야 합니다 |
+| `REF_BASE_URL`, `REF_API_KEY` | style 참조 답변을 생성해야 하는 경우 참조 모델 서버 (`--model-role reference=openai-api/ref/...`). 공식 참조 답변을 쓸 때는 필요 없습니다 |
 | `DNA_EVAL_CACHE_DIR` | 생성한 style 참조 답변을 저장하는 위치 (기본값 `~/.cache/dna_eval`) |
 
 
@@ -179,7 +184,7 @@ DNA 모델 평가에 사용한 공개 한국어 벤치마크입니다. 각 벤�
 ## 개발 및 테스트
 
 ```bash
-$ uv sync
+$ uv sync                               # vLLM도 쓴다면 uv sync --extra vllm (빼면 설치된 vllm이 제거됩니다)
 $ source .venv/bin/activate
 $ python -m pytest                      # 전체 테스트
 $ python -m pytest -m "not network"     # Hub 다운로드 없이
